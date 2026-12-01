@@ -1,0 +1,51 @@
+name: collect-stats
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch
+        run: |
+          mkdir -p out
+          curl -fsS --max-time 25 https://elsedawi.rf.gd/stats.json -o out/elsedawi.json || true
+      - name: merge
+        run: |
+          python3 - <<'PY'
+          import json, os, glob, datetime
+          now = datetime.datetime.utcnow().isoformat() + "Z"
+          prev = {}
+          if os.path.exists('stats.json'):
+              try:
+                  prev = json.load(open('stats.json')).get('sites', {})
+              except Exception:
+                  prev = {}
+          sites = {}
+          for p in sorted(glob.glob('out/*.json')):
+              name = os.path.basename(p)[:-5]
+              try:
+                  data = json.load(open(p))
+                  if not isinstance(data, dict) or 'error' in data:
+                      raise ValueError('error object')
+                  sites[name] = {"fetched_at": now, "last_good_at": now, "stale": False, "data": data}
+              except Exception:
+                  pass
+          for name, entry in prev.items():
+              if name not in sites:
+                  entry = dict(entry)
+                  entry["stale"] = True
+                  sites[name] = entry
+          json.dump({"generated_at": now, "sites": sites}, open('stats.json','w'), ensure_ascii=False, indent=2)
+          PY
+      - name: commit
+        run: |
+          git config user.name "atg-stats"
+          git config user.email "infomail.atg@gmail.com"
+          git add stats.json
+          git commit -m "update stats" || exit 0
+          git push
